@@ -3,6 +3,10 @@
 SQLite (stdlib `sqlite3`) stands in for a columnar warehouse like DuckDB while
 keeping the project dependency-free. The staging/marts SQL layers run on top of
 these raw landing tables, mirroring an ELT (extract-load-transform) flow.
+
+This is a full refresh: each raw table is dropped and reloaded. A batch that
+should only merge rows newer than the last watermark goes through
+incremental.py instead.
 """
 
 import csv

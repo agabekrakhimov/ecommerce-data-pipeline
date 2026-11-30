@@ -20,7 +20,7 @@ flowchart LR
   Analysis --> Outputs["outputs/<br/>insights.md + SVG charts"]
 ```
 
-Classic ELT setup: land raw data untyped, clean it in staging, model into a star schema, check the marts, then query them.
+Classic ELT setup: land raw data untyped, clean it in staging, model into a star schema, check the marts, then query them. The one-command path reloads the raw tables every time. A batch that arrives later can merge in through `src/incremental.py` instead — see [Incremental loading](#incremental-loading).
 
 ### Star schema (marts)
 
@@ -121,6 +121,40 @@ When it finishes, check `outputs/insights.md` and the SVGs in `outputs/charts/`.
 
 ---
 
+## Incremental loading
+
+Reloading every CSV is the right full refresh for the seeded demo. It is a waste once orders arrive as a batch: almost all of those rows are already in the warehouse, and appending the file would insert them a second time.
+
+`src/incremental.py` merges one batch into `raw_orders` and `raw_order_items`. Each source has a row in `load_watermarks` (`source`, `watermark`, `rows_applied`, `loaded_at`). A row is applied only when its `updated_at` is strictly newer than that watermark. `updated_at` is an extract timestamp, `YYYY-MM-DDTHH:MM:SS`, so a text comparison is chronological. `order_date` stays the business date.
+
+The write is an upsert on `order_id` or `order_item_id`:
+
+- With no watermark yet, the first run loads the whole batch and stores the latest `updated_at`.
+- Running that same batch again applies nothing. `updated_at` is already stored, so a stale copy cannot overwrite the warehouse, and the row count stays the same.
+- A correction (same id, newer `updated_at`) overwrites the stored row in place.
+- A late order — an `order_date` from before the rows already loaded — still lands when the extract that carried it is newer than the watermark.
+
+The upserts and the watermark update commit in one transaction. If the process stops before that commit, the watermark stays put and the next run tries the batch again.
+
+`generate_data.py` does not write `updated_at`. Those CSVs stay on the full refresh in `ingest.py`. An incremental batch is a directory with `orders.csv`, `order_items.csv`, or both, using the landing columns plus `updated_at`.
+
+```bash
+python3 src/incremental.py --batch-dir data/samples/incremental/batch_1
+python3 src/incremental.py --batch-dir data/samples/incremental/batch_2
+```
+
+`batch_1` inserts orders 1001 and 1002 (1002 is still pending) and two line items. Both watermarks are `2024-06-02T00:00:00`. `batch_2` marks 1002 completed and adds order 1003, placed on 2024-05-18 and extracted at `2024-06-04T08:00:00`, plus that order's line item. The landing tables then hold 3 orders and 3 line items, and both watermarks are `2024-06-04T08:00:00`. Running either directory again prints `applied 0`.
+
+`run_pipeline.py` still drops the raw tables and reloads the generated CSVs, so it wipes an incremental load in `warehouse.sqlite`. The mart quality checks are unchanged and this path does not run a second copy of them.
+
+One file at a time:
+
+```bash
+python3 src/incremental.py --source orders --csv data/samples/incremental/batch_1/orders.csv
+```
+
+---
+
 ## Data quality checks
 
 A null key, a duplicated order line, or a price that went negative used to flow straight into the revenue chart. After the marts are built, `src/quality.py` runs the SQL in `sql/quality/` and the pipeline stops if any check returns rows. Analysis only runs when that gate is clean.
@@ -162,7 +196,7 @@ Check a warehouse you already built:
 python3 src/quality.py
 ```
 
-Run the tests (pytest is only used here; `run_pipeline.py` still has no third-party packages):
+Run the tests (pytest is only used here; `run_pipeline.py` and the incremental load still have no third-party packages). The suite covers the quality gate and the watermark load: first run, a replay that inserts nothing, and a late-arriving order.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -179,10 +213,11 @@ GitHub Actions runs that same pytest command on push and on pull requests.
 ecommerce-data-pipeline/
 ├── run_pipeline.py          # orchestrator
 ├── requirements.txt         # stdlib only — nothing to install
-├── requirements-dev.txt     # pytest, for the quality checks
+├── requirements-dev.txt     # pytest
 ├── src/
 │   ├── generate_data.py     # synthetic CSVs (seed 42)
-│   ├── ingest.py            # CSV → warehouse.sqlite
+│   ├── ingest.py            # CSV → warehouse.sqlite (full refresh)
+│   ├── incremental.py       # watermark merge of order batches
 │   ├── quality.py           # run sql/quality checks
 │   ├── svg_charts.py        # minimal SVG chart helper
 │   └── analysis.py          # business SQL → insights.md + charts
@@ -190,9 +225,11 @@ ecommerce-data-pipeline/
 │   ├── staging/             # stg_* views
 │   ├── marts/               # dim_* + fct_orders
 │   └── quality/             # null / duplicate / range / FK checks
-├── tests/                   # pytest for the quality gate
+├── tests/                   # pytest for quality and incremental load
 ├── .github/workflows/       # CI: pytest on push and pull request
-├── data/raw/                # generated CSVs (git-ignored)
+├── data/
+│   ├── raw/                 # generated CSVs (git-ignored)
+│   └── samples/incremental/ # two batches for the incremental load
 └── outputs/
     ├── insights.md
     └── charts/
@@ -208,6 +245,7 @@ ecommerce-data-pipeline/
 - **Cohort analysis** — retention curve from signup month
 - **Charts** — wrote a tiny SVG renderer instead of matplotlib (mostly to keep deps at zero)
 - **Data quality** — SQL checks for nulls, duplicate keys, ranges, and foreign keys, with a hard stop before the charts if they fail
+- **Incremental load** — watermark on `updated_at`, upsert on the order key, late rows included when their extract is new
 
 ---
 

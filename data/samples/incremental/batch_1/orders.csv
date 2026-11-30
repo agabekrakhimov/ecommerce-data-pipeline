@@ -1,0 +1,3 @@
+order_id,customer_id,order_date,status,updated_at
+1001,7,2024-06-01,completed,2024-06-02T00:00:00
+1002,7,2024-06-02,pending,2024-06-02T00:00:00
