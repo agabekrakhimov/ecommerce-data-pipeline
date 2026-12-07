@@ -6,6 +6,7 @@ __pycache__/
 venv/
 .env
 .pytest_cache/
+.airflow/
 
 # Data & build artifacts
 data/raw/*.csv

@@ -11,3 +11,6 @@
 #
 # The data-quality test suite uses pytest. That is not needed to run the pipeline.
 #   pip install -r requirements-dev.txt && pytest -q
+#
+# Airflow is optional and pinned separately (install it with Apache's constraints):
+#   see requirements-airflow.txt
