@@ -1,0 +1,25 @@
+# Local Airflow UI for this repo. The pipeline code stays on the host mount.
+# Run from the repo root:
+#
+#   echo "AIRFLOW_UID=$(id -u)" > .env
+#   docker compose up
+#
+# The image entrypoint skips the database wait when CONNECTION_CHECK_MAX_COUNT
+# is 0, then `airflow standalone` creates the sqlite metadata db and prints
+# an admin password in the logs. UI: http://localhost:8080
+
+services:
+  airflow:
+    image: apache/airflow:2.10.5-python3.12
+    user: "${AIRFLOW_UID:-50000}:0"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/project/dags
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
+      CONNECTION_CHECK_MAX_COUNT: "0"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./:/opt/airflow/project
+    command: standalone

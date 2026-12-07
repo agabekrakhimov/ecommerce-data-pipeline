@@ -169,7 +169,54 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-GitHub Actions runs that same pytest command on push and on pull requests.
+GitHub Actions installs `requirements-dev.txt` and runs that same pytest command on push and on pull requests. The DagBag test skips in CI; install `requirements-airflow.txt` locally when you want to run it.
+
+---
+
+## Orchestration with Airflow
+
+`run_pipeline.py` is still the one-command run. The DAG in `dags/ecommerce_pipeline_dag.py` schedules those same steps every day and gives each one a task id. Schedule is `@daily`, `catchup=False`, one active run (the tasks share a single `warehouse.sqlite`). Retries are 1, with a 5 minute delay.
+
+```mermaid
+flowchart LR
+  extract["extract<br/>generate_data.main"] --> ingest["ingest<br/>ingest.main"]
+  ingest --> transform["transform<br/>staging, then marts"]
+  transform --> quality["data_quality<br/>fail the run"]
+  quality --> load["load<br/>analysis.main"]
+```
+
+`data_quality` calls `src/quality.py` and raises when the exit code is non-zero, so `load` does not publish `outputs/insights.md` on a bad mart.
+
+Airflow is pinned in `requirements-airflow.txt`. Install it with the constraints file Apache publishes for that release (Python 3.12, same as CI) so the dependency set matches what that Airflow version was tested with:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-airflow.txt \
+  --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt"
+```
+
+Local scheduler and UI, from the repo root:
+
+```bash
+export AIRFLOW_HOME="$(pwd)/.airflow"
+export AIRFLOW__CORE__LOAD_EXAMPLES=false
+export AIRFLOW__CORE__DAGS_FOLDER="$(pwd)/dags"
+airflow standalone
+```
+
+`airflow standalone` prints an admin password, then serves http://localhost:8080. Unpause `ecommerce_pipeline` and trigger it. `catchup=False` means it runs the latest interval instead of backfilling from the 2024 start date. `.airflow/` is git-ignored.
+
+Docker Compose uses the same image tag and mounts this repo so the DAG imports `src/` and `sql/` off disk:
+
+```bash
+echo "AIRFLOW_UID=$(id -u)" > .env
+docker compose up
+```
+
+The admin password shows up in the container logs. UI is on port 8080.
+
+The DagBag test (`tests/test_dag_integrity.py`) loads the DAG and checks task ids, edges, `catchup`, and retries. It skips when Airflow is not installed. `tests/test_pipeline_tasks.py` imports the task callables and runs them on the seeded sample either way.
 
 ---
 
@@ -177,9 +224,13 @@ GitHub Actions runs that same pytest command on push and on pull requests.
 
 ```
 ecommerce-data-pipeline/
-├── run_pipeline.py          # orchestrator
-├── requirements.txt         # stdlib only — nothing to install
+├── run_pipeline.py          # one-command orchestrator
+├── dags/
+│   └── ecommerce_pipeline_dag.py
+├── docker-compose.yml       # optional local Airflow
+├── requirements.txt         # stdlib only — nothing to install to run the pipeline
 ├── requirements-dev.txt     # pytest, for the quality checks
+├── requirements-airflow.txt # optional, pinned Airflow
 ├── src/
 │   ├── generate_data.py     # synthetic CSVs (seed 42)
 │   ├── ingest.py            # CSV → warehouse.sqlite
@@ -190,7 +241,7 @@ ecommerce-data-pipeline/
 │   ├── staging/             # stg_* views
 │   ├── marts/               # dim_* + fct_orders
 │   └── quality/             # null / duplicate / range / FK checks
-├── tests/                   # pytest for the quality gate
+├── tests/                   # quality gate, task callables, DagBag
 ├── .github/workflows/       # CI: pytest on push and pull request
 ├── data/raw/                # generated CSVs (git-ignored)
 └── outputs/
@@ -208,6 +259,7 @@ ecommerce-data-pipeline/
 - **Cohort analysis** — retention curve from signup month
 - **Charts** — wrote a tiny SVG renderer instead of matplotlib (mostly to keep deps at zero)
 - **Data quality** — SQL checks for nulls, duplicate keys, ranges, and foreign keys, with a hard stop before the charts if they fail
+- **Orchestration** — an Airflow DAG over those same functions, daily, with the quality task failing the run
 
 ---
 

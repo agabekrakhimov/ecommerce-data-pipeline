@@ -1,0 +1,15 @@
+# Optional. The pipeline (run_pipeline.py) and the default pytest run do not
+# need Airflow. CI does not install this file.
+#
+# Airflow leaves its dependencies unpinned, so `pip install apache-airflow`
+# on its own can resolve a set that does not work. Install this pin together
+# with the constraints file Apache publishes for the same release. CI uses
+# Python 3.12:
+#
+#   pip install -r requirements-airflow.txt \
+#     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt"
+#
+# Constraints for 2.10.5:
+#   https://github.com/apache/airflow/tree/constraints-2.10.5
+
+apache-airflow==2.10.5
